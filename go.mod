@@ -2,7 +2,7 @@ module github.com/thomas-schreck/gnss_ptp_exporter
 
 go 1.26.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/facebook/time v0.0.0-20261123103848-0e42d8be34d2
