@@ -20,19 +20,20 @@ import (
 // sim is a simulated host: systemd units, ptp4l's settings, chrony and the
 // state file.
 type sim struct {
-	t      *testing.T
-	now    time.Time
-	units  Units
-	cur    gmsettings.Settings // ptp4l's current settings
-	getErr error
-	setErr error
-	sets   []gmsettings.Settings
-	leap   Leap
-	state  *State
-	saves  int
-	logs   bytes.Buffer
-	servo  Servo
-	d      *Daemon
+	t        *testing.T
+	now      time.Time
+	units    Units
+	unitsErr error
+	cur      gmsettings.Settings // ptp4l's current settings
+	getErr   error
+	setErr   error
+	sets     []gmsettings.Settings
+	leap     Leap
+	state    *State
+	saves    int
+	logs     bytes.Buffer
+	servo    Servo
+	d        *Daemon
 }
 
 const t0 = 1795461000
@@ -42,7 +43,7 @@ func newSim(t *testing.T, dry bool, state *State) *sim {
 		cur: settings(ClassFree), state: state}
 	env := Env{
 		Now:   func() time.Time { return s.now },
-		Units: func(context.Context) (Units, error) { return s.units, nil },
+		Units: func(context.Context) (Units, error) { return s.units, s.unitsErr },
 		Get: func(context.Context) (gmsettings.Settings, error) {
 			return s.cur, s.getErr
 		},
@@ -405,5 +406,80 @@ func TestFollowOpenError(t *testing.T) {
 	// Backoff 10, 20, 40, 40 ms: a handful of attempts, not a busy loop.
 	if n := opens.Load(); n < 2 || n > 6 {
 		t.Errorf("%d attempts", n)
+	}
+}
+
+// Class 6 must not outlive the information it is based on.
+func TestDaemonUnitsUnreadable(t *testing.T) {
+	s := newSim(t, false, nil)
+	locked := func() { s.line(3, 2) }
+	s.step(locked)
+	s.expectSets(1, 6)
+
+	// systemd does not answer. A short failure changes nothing, a longer
+	// one than MaxAge ends the lock even with fresh servo lines.
+	s.unitsErr = errors.New("systemctl: timeout")
+	for range 75 {
+		s.step(locked)
+	}
+	s.expectSets(1, 6)
+	s.step(locked)
+	s.expectSets(2, 7)
+	for range 900 {
+		s.step(locked)
+	}
+	s.expectSets(3, 248)
+
+	s.unitsErr = nil
+	s.step(locked)
+	s.expectSets(4, 6)
+}
+
+func TestDaemonUnitsUnreadableFromStart(t *testing.T) {
+	s := newSim(t, false, &State{"1013", t0 - 10})
+	s.unitsErr = errors.New("systemctl: timeout")
+	for range 100 {
+		s.step(func() { s.line(3, 2) })
+	}
+	s.expectSets(0, 248)
+}
+
+// The GET fails, but the SET works: the class is lowered, never raised.
+func TestDaemonGetFailsWhileLocked(t *testing.T) {
+	s := newSim(t, false, nil)
+	s.step(func() { s.line(3, 2) })
+	s.expectSets(1, 6)
+	s.getErr = errors.New("timeout")
+	for range 5 {
+		s.step(func() { s.line(3, 2) })
+	}
+	s.expectSets(1, 6)
+	s.step(func() { s.line(5000, 2) })
+	s.expectSets(2, 7)
+	s.step(func() { s.line(3, 2) })
+	s.expectSets(2, 7)
+	s.getErr = nil
+	s.step(func() { s.line(3, 2) })
+	s.expectSets(3, 6)
+
+	// The settings known from another ptp4l process do not count.
+	s.getErr = errors.New("timeout")
+	s.units.PTP4LPID = 2000
+	s.step(func() { s.line(5000, 2) })
+	s.expectSets(3, 6)
+}
+
+// A line from the future (the clock was set back) is not fresh.
+func TestDecideFutureSample(t *testing.T) {
+	line, ok := NewestServoLine([]byte("1795461000.0 h ts2phc[1]: [1.8] /dev/ptp0 offset 3 s2 freq +1"))
+	if !ok {
+		t.Fatal("no sample")
+	}
+	for ahead, want := range map[int64]bool{-1: true, 0: true, 1: true, 2: false, 3600: false} {
+		d := Decide(Defaults(), Input{Now: time.Unix(1795461000-ahead, 0), PTP4LPID: 1, Ts2phcActive: true,
+			Sample: line, HaveSample: true, Current: settings(ClassFree), HaveCurrent: true})
+		if d.Locked != want {
+			t.Errorf("line %d s ahead: locked %v, want %v", ahead, d.Locked, want)
+		}
 	}
 }

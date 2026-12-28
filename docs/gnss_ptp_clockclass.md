@@ -46,9 +46,13 @@ Inputs:
   simply ages out, so a broken stream leads to holdover or 248, never to 6.
 - **Unit state** — `systemctl show --property=MainPID --property=ActiveState
   ptp4l.service ts2phc.service`. Nothing is sent while ptp4l is not active.
+  If systemctl fails, the last answer counts for `--max-age`; then ts2phc
+  counts as not active, which leads to holdover and 248.
 - **Current settings** — `GET GRANDMASTER_SETTINGS_NP` on ptp4l's
   **read-only** socket every evaluation. This also catches a reset by
   ptp4l's own start-up (for example an `ExecStartPost` that sets 248).
+  If the GET fails, the settings last known from the same ptp4l process are
+  used, but only to lower the class, never to raise it.
 - **Leap second** — `chronyc tracking`, `Leap status: Insert second` sets
   leap61, `Delete second` leap59; read every `--leap-interval` (60 s).
   If chronyc fails, both flags are 0.

@@ -78,16 +78,28 @@ func (f File) Read(_ context.Context) ([]byte, time.Time, error) {
 	return b, st.ModTime(), err
 }
 
+// maxFuture is how far a line may lie in the future (rounding, clock steps
+// of a running time server) and still count as fresh.
+const maxFuture = time.Second
+
 // Age returns the age of a sample: from the journal timestamp if known,
-// else from ts2phc's CLOCK_MONOTONIC line prefix, else from the file's
-// modification time.
+// else from ts2phc's CLOCK_MONOTONIC line prefix or the file's modification
+// time, whichever is older: the prefix may come from an earlier boot. A
+// negative age means that the line is from an earlier boot or that the clock
+// was set back.
 func Age(s Sample, now, mtime time.Time, mono func() (float64, bool)) (time.Duration, bool) {
 	if !s.Time.IsZero() {
 		return now.Sub(s.Time), true
 	}
 	if s.Monotonic > 0 {
 		if m, ok := mono(); ok {
-			return time.Duration((m - s.Monotonic) * float64(time.Second)), true
+			age := time.Duration((m - s.Monotonic) * float64(time.Second))
+			// Clearly negative: certainly from an earlier boot, whatever
+			// the file's time says.
+			if age >= -maxFuture && !mtime.IsZero() {
+				age = max(age, now.Sub(mtime))
+			}
+			return age, true
 		}
 	}
 	if mtime.IsZero() {
@@ -144,9 +156,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			ch <- prometheus.MustNewConstMetric(descFreq, prometheus.GaugeValue, s.FreqPPB, s.Clock)
 		}
 		if age, ok := Age(s, now, mtime, monotonicNow); ok {
-			age = max(age, 0)
-			ch <- prometheus.MustNewConstMetric(descAge, prometheus.GaugeValue, age.Seconds(), s.Clock)
-			if age <= c.maxAge {
+			ch <- prometheus.MustNewConstMetric(descAge, prometheus.GaugeValue, max(age, 0).Seconds(), s.Clock)
+			if age >= -maxFuture && age <= c.maxAge {
 				up = 1
 			}
 		}

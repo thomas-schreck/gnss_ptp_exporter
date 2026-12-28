@@ -67,11 +67,15 @@ func TestAge(t *testing.T) {
 	if a, ok := Age(Sample{Time: time.Unix(990, 0), Monotonic: 1}, now, time.Time{}, mono); !ok || a != 10*time.Second {
 		t.Errorf("journal time: %v %v", a, ok)
 	}
-	if a, ok := Age(Sample{Monotonic: 497.5}, now, time.Unix(1, 0), mono); !ok || a != 2500*time.Millisecond {
+	if a, ok := Age(Sample{Monotonic: 497.5}, now, time.Unix(999, 0), mono); !ok || a != 2500*time.Millisecond {
 		t.Errorf("monotonic: %v %v", a, ok)
 	}
 	if a, ok := Age(Sample{Monotonic: 497.5}, now, time.Unix(996, 0), noMono); !ok || a != 4*time.Second {
 		t.Errorf("mtime fallback: %v %v", a, ok)
+	}
+	// The prefix is from an earlier boot, by chance close to the present one.
+	if a, ok := Age(Sample{Monotonic: 499}, now, time.Unix(400, 0), mono); !ok || a != 600*time.Second {
+		t.Errorf("earlier boot: %v %v", a, ok)
 	}
 	if _, ok := Age(Sample{}, now, time.Time{}, noMono); ok {
 		t.Error("age without any time source")
@@ -105,6 +109,16 @@ func TestCollector(t *testing.T) {
 	c.now = func() time.Time { return time.Unix(1795453723+61, 40000) }
 	got = promtest.Gather(t, c)
 	promtest.Expect(t, got, map[string]float64{"ts2phc_up": 0, `ts2phc_log_age_seconds{clock="/dev/ptp0"}`: 61})
+
+	// The clock was set back: the line is from the future.
+	c.now = func() time.Time { return time.Unix(1795453723-60, 40000) }
+	promtest.Expect(t, promtest.Gather(t, c), map[string]float64{"ts2phc_up": 0, `ts2phc_log_age_seconds{clock="/dev/ptp0"}`: 0})
+
+	// A file whose newest line has a monotonic time after the present one:
+	// ts2phc wrote it before the last boot, and only other lines since.
+	c = New(fakeSource{out: []byte("ts2phc[99999999999.0]: /dev/ptp0 offset 4 s2 freq +1\n"), mtime: time.Now()},
+		time.Minute, time.Second, slog.New(slog.DiscardHandler))
+	promtest.Expect(t, promtest.Gather(t, c), map[string]float64{"ts2phc_up": 0})
 
 	c = New(fakeSource{err: errors.New("no journal")}, time.Minute, time.Second, slog.New(slog.DiscardHandler))
 	got = promtest.Gather(t, c)
