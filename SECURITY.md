@@ -61,8 +61,18 @@ is a security issue.
   the read-write socket and never writes the state file.
 - **Privileges.** linuxptp creates the read-write socket `root:root 0660`,
   so the example unit runs as root, but with an empty capability bounding
-  set, `NoNewPrivileges`, `ProtectSystem=strict` and a system call filter.
-  It writes only its state file under `/run/gnss_ptp_clockclass/`.
+  set, `NoNewPrivileges`, `ProtectSystem=strict`, a system call filter and
+  IP traffic limited to localhost. It writes only its state file under
+  `/run/gnss_ptp_clockclass/`.
+- **Remaining risk.** The sandbox limits mistakes, it is not a hard boundary
+  for a compromised helper. The process keeps UID 0, and services that check
+  only the UID of a Unix socket's peer still obey it: systemd (through which
+  it could start other units with full privileges) and ptp4l's read-write
+  socket. It needs access to both. `ProtectProc=` is not set because it has
+  no effect for root.
+- **Trusts ts2phc.** The announced class says that ts2phc follows the PPS,
+  not that the PPS is genuine: GNSS fix, jamming and spoofing indications
+  are not evaluated.
 - **No shell.** `journalctl`, `systemctl` and `chronyc` are executed
   directly with fixed arguments and a timeout.
 - **Isolation from the exporter.** The SET code lives in
@@ -86,6 +96,9 @@ is a security issue.
   modules and GitHub Actions go through CI.
 - Workflows pin actions by commit SHA, use least-privilege `permissions:`
   and check out without persisted credentials.
+- The release workflow builds and tests in a job without write permissions
+  or an OIDC token and without a Go cache; a second job that runs no
+  repository code attests and publishes the files.
 - Only the maintainer can create `v*` tags (repository ruleset). Release
   archives carry build provenance attestations and an SPDX SBOM:
 

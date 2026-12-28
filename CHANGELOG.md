@@ -6,8 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- gnss_ptp_clockclass: `--ts2phc.clock` selects the clock whose servo lines
+  count.
+
+### Changed
+
+- gnss_ptp_clockclass: if ts2phc logs several clocks, the worst one counts.
+  Before, it was the clock of the last line. Nothing changes with one clock.
+- gnss_ptp_clockclass: `chronyc` is called with `-n`, so it makes no reverse
+  DNS lookup.
+
 ### Fixed
 
+- gnss_ptp_clockclass: ts2phc's servo state `s3` (locked stable) counts as
+  locked, like `s2`. Lines from ts2phc's own holdover do not.
 - gnss_ptp_clockclass: clockClass 6 no longer stays announced when the
   systemd unit state or ptp4l's settings cannot be read. The last unit state
   counts for `--max-age`; with a failing GET the class is still lowered,
@@ -21,6 +35,11 @@ All notable changes are listed here. The format follows
 
 - The local socket name used to talk to ptp4l has a random part. Before, any
   local user could take the name first and block the connection.
+- The example unit of gnss_ptp_clockclass allows IP traffic to localhost
+  only. SECURITY.md names the risk that remains, and the documentation says
+  that GNSS fix and spoofing indications do not influence the clockClass.
+- Release archives are built without write permissions; a separate job
+  attests and publishes them.
 
 ## [0.2.0] - 2026-11-23
 

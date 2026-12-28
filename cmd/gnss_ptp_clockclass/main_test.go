@@ -29,7 +29,7 @@ func TestParseFlags(t *testing.T) {
 		c.utcOffset != 37 || c.timeSource != 0x20 || c.interval != time.Second {
 		t.Errorf("defaults %+v", c)
 	}
-	if c, err := parseFlags([]string{"--time-source=0xA0", "--dry-run"}, io.Discard); err != nil || c.timeSource != 0xa0 || !c.dryRun {
+	if c, err := parseFlags([]string{"--time-source=0xA0", "--dry-run", "--ts2phc.clock=eth1"}, io.Discard); err != nil || c.ts2phcClock != "eth1" || c.timeSource != 0xa0 || !c.dryRun {
 		t.Errorf("%+v %v", c, err)
 	}
 	for _, args := range [][]string{
@@ -155,7 +155,7 @@ func fakeConfig(t *testing.T, f *fakePTP4L, dry bool) config {
 	cfg.stateFile = filepath.Join(dir, "state")
 	cfg.systemctl = fakeBin(t, dir, "systemctl",
 		`printf 'MainPID=1013\nActiveState=active\n\nMainPID=4327\nActiveState=active\n'`)
-	cfg.chronyc = fakeBin(t, dir, "chronyc", `echo 'Leap status     : Normal'`)
+	cfg.chronyc = fakeBin(t, dir, "chronyc", `[ "$*" = "-n tracking" ] || { echo "$*" >&2; exit 1; }; echo 'Leap status     : Normal'`)
 	// A locked ts2phc line stamped now, then the stream stays open.
 	cfg.journalctl = fakeBin(t, dir, "journalctl",
 		`echo "$(date +%s).000040 timeserver ts2phc[4327]: [1.839] /dev/ptp0 offset 3 s2 freq +140"; exec sleep 5`)
@@ -225,6 +225,23 @@ func TestRunSetsOnce(t *testing.T) {
 	b, err := os.ReadFile(cfg.stateFile)
 	if err != nil || !strings.HasPrefix(string(b), "1013 ") {
 		t.Errorf("state %q %v", b, err)
+	}
+}
+
+func TestRunSelectsClock(t *testing.T) {
+	for clock, want := range map[string]uint8{"/dev/ptp0": 6, "/dev/ptp1": 248} {
+		f := newFakePTP4L(t)
+		cfg := fakeConfig(t, f, false)
+		cfg.ts2phcClock = clock
+		logs := runFor(t, cfg, 500*time.Millisecond)
+		f.mu.Lock()
+		if f.cur.ClockClass != want {
+			t.Errorf("%s: class %d, want %d\n%s", clock, f.cur.ClockClass, want, logs)
+		}
+		f.mu.Unlock()
+		if strings.Contains(logs, "chrony") {
+			t.Errorf("chronyc called wrongly:\n%s", logs)
+		}
 	}
 }
 

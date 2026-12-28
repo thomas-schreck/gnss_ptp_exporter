@@ -45,8 +45,8 @@ func TestNewestServoLine(t *testing.T) {
 		"journal_locked.txt":  {2, 2, 1795461779},
 		"journal_startup.txt": {2, -8291, 1795453503},
 		"journal_s1.txt":      {1, -112, 1795453503},
-		// s3 and lines without freq are skipped, as the script's grep does.
-		"journal_s3.txt":      {2, -4, 1795461778},
+		// Lines without freq are skipped, as the script's grep does.
+		"journal_s3.txt":      {3, 2, 1795461779},
 		"journal_stopped.txt": {2, 2, 1795461779},
 	} {
 		s, ok := NewestServoLine(read(t, file))
@@ -116,6 +116,9 @@ func TestDecide(t *testing.T) {
 	at := func(s ts2phc.Sample, age int64) (ts2phc.Sample, time.Time) {
 		return s, s.Time.Add(time.Duration(age)*time.Second + 300*time.Millisecond)
 	}
+	s3, _ := NewestServoLine(read(t, "journal_s3.txt"))
+	// linuxptp 4.4: ts2phc's own holdover, the offset is not one to the PPS.
+	s3Holdover, _ := NewestServoLine([]byte("1795461779.000045 h ts2phc[4327]: [367261.839] /dev/ptp0 offset 2 s3 freq    +146 holdover"))
 	offset := func(ns int64) ts2phc.Sample { s := locked; s.OffsetNs = ns; return s }
 
 	type tc struct {
@@ -137,6 +140,8 @@ func TestDecide(t *testing.T) {
 		{name: "settling after start", sample: settling, have: true, age: 1, active: true, current: 248, class: 248, set: false},
 		{name: "s1", sample: s1, have: true, age: 1, active: true, current: 248, class: 248},
 		{name: "s1 after lock", sample: s1, have: true, age: 1, active: true, current: 6, state: State{"1013", -30}, class: 7, set: true},
+		{name: "s3 is locked too", sample: s3, have: true, age: 1, active: true, current: 248, class: 6, locked: true, set: true},
+		{name: "s3 in ts2phc's holdover", sample: s3Holdover, have: true, age: 1, active: true, current: 6, state: State{"1013", -1}, class: 7, set: true},
 		{name: "enter needs 100 ns", sample: offset(-101), have: true, age: 1, active: true, current: 248, class: 248},
 		{name: "enter at 100 ns", sample: offset(100), have: true, age: 1, active: true, current: 248, class: 6, locked: true, set: true},
 		{name: "hold up to 1000 ns", sample: offset(-1000), have: true, age: 1, active: true, current: 6, class: 6, locked: true},
@@ -206,7 +211,7 @@ func FuzzInputs(f *testing.F) {
 		if l.Leap61 && l.Leap59 {
 			t.Fatal("both leap flags")
 		}
-		if s, ok := NewestServoLine(b); ok && (s.Servo > 2 || !s.HasFreq) {
+		if s, ok := NewestServoLine(b); ok && (s.Servo > 3 || !s.HasFreq) {
 			t.Fatalf("%+v", s)
 		}
 		st := ParseState(b)

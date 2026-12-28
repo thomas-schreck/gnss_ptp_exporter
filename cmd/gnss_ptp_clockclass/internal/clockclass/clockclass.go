@@ -85,8 +85,7 @@ func ParseChronyTracking(out []byte) Leap {
 }
 
 // NewestServoLine returns the last ts2phc servo line in journal output
-// that has servo state s0, s1 or s2 and a frequency, like the script's
-// grep -E "offset .* s[012] freq" | tail -1 (any clock).
+// that has servo state s0 to s3 and a frequency, of any clock.
 func NewestServoLine(out []byte) (ts2phc.Sample, bool) {
 	var last ts2phc.Sample
 	found := false
@@ -100,10 +99,62 @@ func NewestServoLine(out []byte) (ts2phc.Sample, bool) {
 
 func servoLine(line string) (ts2phc.Sample, bool) {
 	s, ok := ts2phc.ParseLine(line)
-	if !ok || s.Servo > 2 || !s.HasFreq {
+	if !ok || s.Servo > 3 || !s.HasFreq {
 		return ts2phc.Sample{}, false
 	}
 	return s, true
+}
+
+// servoLocked reports whether ts2phc's servo follows the PPS source: s2
+// (SERVO_LOCKED) or s3 (SERVO_LOCKED_STABLE: s2, and the last offsets were
+// below servo_offset_threshold). In ts2phc's own holdover it stays in s3
+// without a source.
+func servoLocked(s ts2phc.Sample) bool {
+	return (s.Servo == 2 || s.Servo == 3) && !s.Holdover
+}
+
+func absOffset(s ts2phc.Sample) int64 {
+	if s.OffsetNs < 0 {
+		return -s.OffsetNs
+	}
+	return s.OffsetNs
+}
+
+// ageS returns the age of a sample in whole seconds, 9999 if unknown.
+func ageS(s ts2phc.Sample, now time.Time) int64 {
+	if s.Time.IsZero() {
+		return 9999
+	}
+	return now.Unix() - s.Time.Unix()
+}
+
+// fresh reports whether a sample of this age counts. A line from the future
+// (the clock was set back) has no known age; one second is left for
+// rounding.
+func (c Config) fresh(age int64) bool {
+	return age >= -1 && age < int64(c.MaxAge/time.Second)
+}
+
+// Worst returns the sample that speaks most against a lock: a stale one,
+// else one whose servo is not locked, else the one with the largest offset.
+// Decide finds a lock with it only if it finds one with every sample.
+func (c Config) Worst(samples []ts2phc.Sample, now time.Time) (worst ts2phc.Sample, ok bool) {
+	rank := func(s ts2phc.Sample) int {
+		switch {
+		case !c.fresh(ageS(s, now)):
+			return 2
+		case !servoLocked(s):
+			return 1
+		}
+		return 0
+	}
+	for i, s := range samples {
+		r, w := rank(s), rank(worst)
+		if i == 0 || r > w || (r == w && absOffset(s) > absOffset(worst)) {
+			worst = s
+		}
+	}
+	return worst, len(samples) > 0
 }
 
 // State is the lock memory: the ptp4l PID and the Unix time of the last
@@ -151,7 +202,8 @@ type Input struct {
 	Now          time.Time
 	PTP4LPID     int // MainPID of ptp4l; the caller does nothing if 0
 	Ts2phcActive bool
-	// Sample is the newest servo line; HaveSample false if there is none.
+	// Sample is the newest servo line, with several clocks that of the
+	// worst one; HaveSample false if there is none.
 	Sample     ts2phc.Sample
 	HaveSample bool
 	// Current are ptp4l's settings; HaveCurrent false if the GET failed.
@@ -173,6 +225,7 @@ type Decision struct {
 
 	// The inputs as the script saw them, for the log.
 	Servo    int
+	Holdover bool  // ts2phc's own holdover
 	OffsetNs int64 // absolute value; 999999999 without a servo line
 	AgeS     int64 // whole seconds; 9999 without a timestamped line
 	LimitNs  int64
@@ -183,22 +236,16 @@ func Decide(cfg Config, in Input) Decision {
 	d := Decision{Servo: 0, OffsetNs: 999999999, AgeS: 9999}
 	if in.HaveSample {
 		d.Servo = in.Sample.Servo
-		d.OffsetNs = in.Sample.OffsetNs
-		if d.OffsetNs < 0 {
-			d.OffsetNs = -d.OffsetNs
-		}
-		if !in.Sample.Time.IsZero() {
-			d.AgeS = in.Now.Unix() - in.Sample.Time.Unix()
-		}
+		d.Holdover = in.Sample.Holdover
+		d.OffsetNs = absOffset(in.Sample)
+		d.AgeS = ageS(in.Sample, in.Now)
 	}
 	now := in.Now.Unix()
 	d.LimitNs = cfg.EnterOffsetNs
 	if in.HaveCurrent && in.Current.ClockClass == ClassLocked {
 		d.LimitNs = cfg.HoldOffsetNs
 	}
-	// A line from the future (the clock was set back) has no known age; one
-	// second is left for rounding.
-	d.Locked = in.Ts2phcActive && d.Servo == 2 && d.AgeS >= -1 && d.AgeS < int64(cfg.MaxAge/time.Second) && d.OffsetNs <= d.LimitNs
+	d.Locked = in.Ts2phcActive && in.HaveSample && servoLocked(in.Sample) && cfg.fresh(d.AgeS) && d.OffsetNs <= d.LimitNs
 	pid := strconv.Itoa(in.PTP4LPID)
 	switch {
 	case d.Locked:
