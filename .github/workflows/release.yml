@@ -9,13 +9,12 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  # Runs repository code, Go modules and the SBOM tool: no write permissions.
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write        # create the release
-      id-token: write        # build provenance
-      attestations: write
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,6 +23,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false # never build a release from a cache other workflows can write
 
       - name: Test
         run: |
@@ -45,8 +45,36 @@ jobs:
       - name: Checksums
         run: |
           cd dist
-          sha256sum *.tar.gz *.spdx.json > SHA256SUMS
+          sha256sum -- *.tar.gz *.spdx.json > SHA256SUMS
           cat SHA256SUMS
+
+      - name: Hand over to the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Holds the write permissions: no checkout, no repository code.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write        # create the release
+      id-token: write        # build provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+
+      - name: Verify checksums
+        run: |
+          cd dist
+          sha256sum --check --strict SHA256SUMS
 
       - name: Build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -69,6 +97,6 @@ jobs:
           \`gnss_ptp_clockclass-*\` (the clockClass helper, writes to ptp4l;
           see docs/gnss_ptp_clockclass.md).
           NOTES
-          gh release create "$GITHUB_REF_NAME" $pre --verify-tag \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" $pre --verify-tag \
             --title "gnss_ptp_exporter ${GITHUB_REF_NAME}" --notes-file notes.md --generate-notes \
             dist/*.tar.gz dist/*.spdx.json dist/SHA256SUMS

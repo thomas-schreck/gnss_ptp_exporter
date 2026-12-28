@@ -50,6 +50,7 @@ type config struct {
 	ptp4lUnit     string
 
 	ts2phcUnit    string
+	ts2phcClock   string
 	ts2phcBacklog int
 	journalctl    string
 	systemctl     string
@@ -85,6 +86,7 @@ func parseFlags(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.ptp4lUnit, "ptp4l.unit", "ptp4l.service", "systemd unit of ptp4l; its MainPID keys the lock memory.")
 
 	fs.StringVar(&c.ts2phcUnit, "ts2phc.unit", "ts2phc.service", "systemd unit of ts2phc, followed in the journal.")
+	fs.StringVar(&c.ts2phcClock, "ts2phc.clock", "", "Only use servo lines of this clock, named as ts2phc logs it (/dev/ptp0, eth1). Default: all; with several the worst one counts.")
 	fs.IntVar(&c.ts2phcBacklog, "ts2phc.backlog", 50, "Journal lines read when the stream (re)connects.")
 	fs.StringVar(&c.journalctl, "journalctl", "journalctl", "journalctl binary.")
 	fs.StringVar(&c.systemctl, "systemctl", "systemctl", "systemctl binary.")
@@ -183,7 +185,7 @@ func run(ctx context.Context, cfg config) error {
 			log.Warn("sd_notify failed", "err", err)
 		}
 	}
-	servo := &clockclass.Servo{}
+	servo := &clockclass.Servo{Clock: cfg.ts2phcClock}
 	go clockclass.Follow(ctx, journalOpener(cfg, log), servo, log, time.Second, 30*time.Second)
 	log.Info("starting", "version", buildVersion(), "dry_run", cfg.dryRun)
 	return clockclass.NewDaemon(daemonConfig(cfg), opt, env, servo).Run(ctx)
@@ -230,7 +232,7 @@ func newEnv(cfg config, log *slog.Logger) clockclass.Env {
 			return gmsettings.Get(c)
 		},
 		Leap: func(ctx context.Context) (clockclass.Leap, error) {
-			out, err := command(ctx, cfg.chronyc, "tracking")
+			out, err := command(ctx, cfg.chronyc, "-n", "tracking") // -n: no reverse DNS lookup
 			if err != nil {
 				return clockclass.Leap{}, fmt.Errorf("chronyc tracking: %w", err)
 			}

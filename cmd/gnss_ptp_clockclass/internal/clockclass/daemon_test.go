@@ -369,14 +369,14 @@ func TestFollowReconnects(t *testing.T) {
 	_ = w.CloseWithError(errors.New("journalctl died"))
 	// The sample survives the broken stream with its old timestamp.
 	w = <-p.w
-	if s, ok := v.Latest(); !ok || s.Time.Unix() != 1795461779 {
+	if s, ok := Defaults().Worst(v.Samples(), time.Now()); !ok || s.Time.Unix() != 1795461779 {
 		t.Fatalf("%+v %v", s, ok)
 	}
 	fmt.Fprintln(w, "1795461790.000045 timeserver ts2phc[4327]: [1.8] /dev/ptp0 offset -7 s1 freq +146")
 	fmt.Fprintln(w, "1795461790.500000 timeserver ts2phc[4327]: something else")
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		if s, _ := v.Latest(); s.Servo == 1 && s.OffsetNs == -7 {
+		if s := v.Samples()[0]; s.Servo == 1 && s.OffsetNs == -7 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -482,4 +482,60 @@ func TestDecideFutureSample(t *testing.T) {
 			t.Errorf("line %d s ahead: locked %v, want %v", ahead, d.Locked, want)
 		}
 	}
+}
+
+// clockLine feeds a servo line of one clock from the ts2phc process pid.
+func (s *sim) clockLine(pid int, clock string, offset int64, servo int) {
+	s.servo.Feed(fmt.Sprintf("%d.000040 timeserver ts2phc[%d]: [1.839] %s offset %d s%d freq +140",
+		s.now.Unix(), pid, clock, offset, servo))
+}
+
+// With several clocks the worst one counts, whatever the order of the lines.
+func TestDaemonSeveralClocks(t *testing.T) {
+	both := func(s *sim, off0 int64, servo0 int, off1 int64, servo1 int) func() {
+		return func() {
+			s.clockLine(1, "/dev/ptp0", off0, servo0)
+			s.clockLine(1, "/dev/ptp1", off1, servo1)
+		}
+	}
+	s := newSim(t, false, nil)
+	s.step(both(s, 500000, 0, 1, 2))
+	s.step(both(s, 1, 2, 500000, 0))
+	s.step(both(s, 5000, 2, 1, 2))
+	s.step(both(s, 1, 2, -5000, 2))
+	s.expectSets(0, 248)
+	s.step(both(s, 1, 2, -3, 3))
+	s.expectSets(1, 6)
+	if n := strings.Count(s.logs.String(), `clocks="/dev/ptp0 /dev/ptp1"`); n != 1 {
+		t.Errorf("clocks logged %d times:\n%s", n, s.logs.String())
+	}
+
+	// One clock goes silent: its last line ages out like a single one.
+	for range 74 {
+		s.step(func() { s.clockLine(1, "/dev/ptp0", 1, 2) })
+	}
+	s.expectSets(1, 6)
+	s.step(func() { s.clockLine(1, "/dev/ptp0", 1, 2) })
+	s.expectSets(2, 7)
+
+	// ts2phc restarts without that clock: only the new process counts.
+	s.step(func() { s.clockLine(2, "/dev/ptp0", 1, 2) })
+	s.expectSets(3, 6)
+}
+
+func TestDaemonSelectedClock(t *testing.T) {
+	s := newSim(t, false, nil)
+	s.servo.Clock = "/dev/ptp1"
+	s.step(func() { s.clockLine(1, "/dev/ptp0", 1, 2) })
+	s.expectSets(0, 248)
+	s.step(func() {
+		s.clockLine(1, "/dev/ptp1", 1, 2)
+		s.clockLine(1, "/dev/ptp0", 500000, 0)
+	})
+	s.expectSets(1, 6)
+	s.step(func() {
+		s.clockLine(1, "/dev/ptp1", 500000, 0)
+		s.clockLine(1, "/dev/ptp0", 1, 2)
+	})
+	s.expectSets(2, 7)
 }

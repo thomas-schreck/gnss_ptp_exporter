@@ -19,6 +19,10 @@ type Sample struct {
 	Servo    int     // servo state: 0 unlocked, 1 jump/acquiring, 2 locked, 3 locked stable
 	FreqPPB  float64 // frequency adjustment of the PHC, ppb
 	HasFreq  bool
+	// Holdover: ts2phc (linuxptp 4.4 and later, ts2phc.holdover) has lost
+	// its time source and compares the PHC with its own second, so
+	// OffsetNs says nothing about the PPS source.
+	Holdover bool
 	// Monotonic is the CLOCK_MONOTONIC time in the "[123.456]"
 	// prefix, in seconds; 0 if the line has none.
 	Monotonic float64
@@ -28,7 +32,7 @@ type Sample struct {
 }
 
 var (
-	servoRe = regexp.MustCompile(`(?:^|\s)(\S+)\s+offset\s+(-?\d+)\s+s(\d)(?:\s+freq\s+([+-]?\d+(?:\.\d+)?))?`)
+	servoRe = regexp.MustCompile(`(?:^|\s)(\S+)\s+offset\s+(-?\d+)\s+s(\d)(?:\s+freq\s+([+-]?\d+(?:\.\d+)?)(\s+holdover\b)?)?`)
 	monoRe  = regexp.MustCompile(`\[(\d+\.\d{1,9})\]`)
 	// journalctl -o short-unix: "1795453716.000032 host ts2phc[4327]: msg"
 	unixPrefixRe = regexp.MustCompile(`^(\d+)\.(\d{1,9})\s`)
@@ -50,7 +54,7 @@ func ParseLine(line string) (s Sample, ok bool) {
 		return Sample{}, false
 	}
 	// The clock name becomes a label value, which must be valid UTF-8.
-	s = Sample{Clock: strings.ToValidUTF8(m[1], "\uFFFD"), OffsetNs: off, Servo: servo}
+	s = Sample{Clock: strings.ToValidUTF8(m[1], "\uFFFD"), OffsetNs: off, Servo: servo, Holdover: m[5] != ""}
 	if m[4] != "" {
 		if f, err := strconv.ParseFloat(m[4], 64); err == nil {
 			s.FreqPPB, s.HasFreq = f, true

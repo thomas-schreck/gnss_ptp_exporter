@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,30 +18,51 @@ import (
 	"github.com/thomas-schreck/gnss_ptp_exporter/internal/ts2phc"
 )
 
-// Servo holds the newest ts2phc servo line seen on the journal stream.
+// Servo holds the newest ts2phc servo line of every clock seen on the
+// journal stream.
 type Servo struct {
-	mu   sync.Mutex
-	s    ts2phc.Sample
-	have bool
+	// Clock, if set, is the only clock whose lines count, as ts2phc logs
+	// it. Set it before the first Feed.
+	Clock string
+
+	mu      sync.Mutex
+	ident   string // "ts2phc[<pid>]:" of the stored lines
+	samples []ts2phc.Sample
 }
 
-// Feed takes one journal line; servo lines (s0-s2 with frequency, as in
-// NewestServoLine) replace the stored sample.
+// Feed takes one journal line; servo lines (s0-s3 with frequency, as in
+// NewestServoLine) replace the stored sample of their clock. The first one
+// of a new ts2phc process drops the samples of the old one: its clocks may
+// be gone from the configuration.
 func (v *Servo) Feed(line string) {
 	s, ok := servoLine(line)
-	if !ok {
+	if !ok || (v.Clock != "" && s.Clock != v.Clock) {
 		return
 	}
-	v.mu.Lock()
-	v.s, v.have = s, true
-	v.mu.Unlock()
-}
-
-// Latest returns the newest servo sample.
-func (v *Servo) Latest() (ts2phc.Sample, bool) {
+	// journalctl -o short-unix: "<time> <host> ts2phc[<pid>]: <message>"
+	ident := ""
+	if f := strings.Fields(line); len(f) > 2 {
+		ident = f[2]
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.s, v.have
+	if ident != v.ident {
+		v.ident, v.samples = ident, nil
+	}
+	for i := range v.samples {
+		if v.samples[i].Clock == s.Clock {
+			v.samples[i] = s
+			return
+		}
+	}
+	v.samples = append(v.samples, s)
+}
+
+// Samples returns the newest servo sample of every clock.
+func (v *Servo) Samples() []ts2phc.Sample {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.Clone(v.samples)
 }
 
 // Opener starts a journal stream (journalctl --follow) and returns its
@@ -153,6 +176,7 @@ type Daemon struct {
 	leap       Leap
 	leapAt     time.Time
 	graceOver  bool
+	clocks     int // number of clocks ts2phc logs, as last seen
 	nextSet    time.Time
 	last       string // last logged decision
 	lastLogged time.Time
@@ -279,7 +303,14 @@ func (d *Daemon) Tick(ctx context.Context) {
 		}
 		d.leap, d.leapAt = l, now
 	}
-	sample, have := d.servo.Latest()
+	samples := d.servo.Samples()
+	if len(samples) != d.clocks {
+		d.clocks = len(samples)
+		if d.clocks > 1 {
+			d.env.Log.Info("ts2phc logs several clocks, the worst one counts; --ts2phc.clock selects one", "clocks", clockNames(samples))
+		}
+	}
+	sample, have := d.cfg.Worst(samples, now)
 	dec := Decide(d.cfg, Input{
 		Now: now, PTP4LPID: u.PTP4LPID, Ts2phcActive: u.Ts2phcActive,
 		Sample: sample, HaveSample: have,
@@ -331,9 +362,21 @@ func (d *Daemon) saveState(now time.Time) {
 	d.savedState, d.savedAt = d.state, now
 }
 
+func clockNames(samples []ts2phc.Sample) string {
+	var names []string
+	for _, s := range samples {
+		names = append(names, s.Clock)
+	}
+	return strings.Join(names, " ")
+}
+
 func decisionAttrs(dec Decision) []any {
-	return []any{"accuracy", fmt.Sprintf("0x%02X", dec.Want.ClockAccuracy), "ts2phc_servo", dec.Servo,
+	attrs := []any{"accuracy", fmt.Sprintf("0x%02X", dec.Want.ClockAccuracy), "ts2phc_servo", dec.Servo,
 		"offset_ns", dec.OffsetNs, "age_s", dec.AgeS, "leap61", dec.Want.Leap61, "leap59", dec.Want.Leap59}
+	if dec.Holdover {
+		attrs = append(attrs, "ts2phc_holdover", true)
+	}
+	return attrs
 }
 
 // logDecision logs at debug every evaluation; in dry-run mode at info on

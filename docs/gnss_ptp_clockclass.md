@@ -15,9 +15,17 @@ TLV, see [Permissions](#permissions)).
 ptp4l announces whatever clockClass its configuration or the last
 `pmc SET GRANDMASTER_SETTINGS_NP` says. A static clockClass 6 ("locked to
 a primary reference") is wrong while the PHC is still settling after a
-boot, when the receiver loses its fix, or when ts2phc stops. With ts2phc
-there is no built-in coupling between the servo state and the announced
-quality; this tool provides it.
+boot, when the PPS fails, or when ts2phc stops. With ts2phc there is no
+built-in coupling between the servo state and the announced quality; this
+tool provides it.
+
+**What it does not check:** the tool looks at ts2phc only, not at the GNSS
+receiver. If the receiver loses its fix but keeps sending a PPS (many can be
+configured to), and ts2phc goes on following it, class 6 stays. Jamming and
+spoofing indications are not used either: a spoofed PPS that ts2phc follows
+is announced as class 6. Configure the receiver to stop the PPS without a
+fix, and alert on `gpsd_fix_mode` and `gnss_spoofing_state` from
+gnss_ptp_exporter ([example rules](../examples/gnss_ptp_alerts.yml)).
 
 ## Logic
 
@@ -25,7 +33,7 @@ Every second (`--interval`) the tool evaluates:
 
 | Class | clockAccuracy | time-/frequencyTraceable | Condition |
 |---|---|---|---|
-| **6** | `0x21` (100 ns) | 1 | ts2phc unit active, newest servo line `s2`, younger than `--max-age` (75 s), \|offset\| ≤ `--lock-offset` (100 ns); once in 6, \|offset\| ≤ `--hold-offset` (1000 ns) keeps it |
+| **6** | `0x21` (100 ns) | 1 | ts2phc unit active, newest servo line `s2` or `s3`, younger than `--max-age` (75 s), \|offset\| ≤ `--lock-offset` (100 ns); once in 6, \|offset\| ≤ `--hold-offset` (1000 ns) keeps it |
 | **7** | `0xFE` (unknown) | 1 | not locked, but locked before since ptp4l (same PID) started, at most `--holdover` (15 min) ago |
 | **248** | `0xFE` | 0 | otherwise, including before the first lock after a ptp4l start |
 
@@ -40,10 +48,18 @@ Inputs:
 - **ts2phc servo** — the tool follows the unit's journal
   (`journalctl --unit=ts2phc.service --follow --output=short-unix`, started
   directly, no shell) and keeps the newest line like
-  `/dev/ptp0 offset -4 s2 freq +143` (states `s0`–`s2` with a frequency;
-  the age comes from the journal timestamp). If the stream breaks it
+  `/dev/ptp0 offset -4 s2 freq +143` (states `s0`–`s3` with a frequency;
+  the age comes from the journal timestamp). `s3` is `s2` with the last
+  offsets below ts2phc's `servo_offset_threshold` and counts the same.
+  Lines marked `holdover` (`ts2phc.holdover`, linuxptp 4.4 and later) do not
+  count as locked: ts2phc has no time source then. If the stream breaks it
   reconnects with backoff (1 s … 30 s); without new lines the last one
   simply ages out, so a broken stream leads to holdover or 248, never to 6.
+- **Several clocks** — if ts2phc logs more than one PHC, the worst one
+  counts: class 6 needs every clock locked, fresh and within the offset
+  limit. `--ts2phc.clock` selects one, for example the PHC ptp4l uses. A
+  clock for which the running ts2phc has not logged a servo line is unknown
+  to the tool and does not count, so select the clock if one may stay silent.
 - **Unit state** — `systemctl show --property=MainPID --property=ActiveState
   ptp4l.service ts2phc.service`. Nothing is sent while ptp4l is not active.
   If systemctl fails, the last answer counts for `--max-age`; then ts2phc
@@ -53,7 +69,7 @@ Inputs:
   ptp4l's own start-up (for example an `ExecStartPost` that sets 248).
   If the GET fails, the settings last known from the same ptp4l process are
   used, but only to lower the class, never to raise it.
-- **Leap second** — `chronyc tracking`, `Leap status: Insert second` sets
+- **Leap second** — `chronyc -n tracking`, `Leap status: Insert second` sets
   leap61, `Delete second` leap59; read every `--leap-interval` (60 s).
   If chronyc fails, both flags are 0.
 
@@ -107,6 +123,7 @@ gnss_ptp_clockclass --dry-run --state-file=/run/time-stack-ptp-class
 | `--ptp4l.timeout` | `2s` | timeout of one request |
 | `--ptp4l.unit` | `ptp4l.service` | unit whose MainPID keys the lock memory |
 | `--ts2phc.unit` | `ts2phc.service` | unit whose journal is followed |
+| `--ts2phc.clock` | | only use servo lines of this clock, named as ts2phc logs it (`/dev/ptp0`, `eth1`); default all, the worst one counts |
 | `--ts2phc.backlog` | `50` | journal lines read when the stream (re)connects |
 | `--journalctl`, `--systemctl`, `--chronyc` | from `PATH` | binaries |
 | `--state-file` | `/run/gnss_ptp_clockclass/state` | lock memory |
