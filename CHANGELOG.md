@@ -6,6 +6,8 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-28
+
 ### Added
 
 - gnss_ptp_clockclass: `--ts2phc.clock` selects the clock whose servo lines
