@@ -143,6 +143,10 @@ type Daemon struct {
 
 	start      time.Time
 	pid        int
+	units      Units               // last answer from systemd
+	unitsAt    time.Time           // and when it came
+	known      gmsettings.Settings // ptp4l's settings from the last GET or SET
+	haveKnown  bool
 	state      State
 	savedState State
 	savedAt    time.Time
@@ -233,9 +237,16 @@ func (d *Daemon) Tick(ctx context.Context) {
 	u, err := d.env.Units(ctx)
 	if err != nil {
 		d.warn("units", "reading unit state failed", err)
-		return
+		if d.pid == 0 {
+			return
+		}
+		// Go on with the last answer, but do not trust ts2phc's state
+		// longer than a servo line: class 6 must not stay forever.
+		u = Units{PTP4LPID: d.pid, Ts2phcActive: d.units.Ts2phcActive && now.Sub(d.unitsAt) <= d.cfg.MaxAge}
+	} else {
+		delete(d.warned, "units")
+		d.units, d.unitsAt = u, now
 	}
-	delete(d.warned, "units")
 	if u.PTP4LPID == 0 {
 		if d.pid != 0 {
 			d.env.Log.Info("ptp4l stopped")
@@ -246,15 +257,19 @@ func (d *Daemon) Tick(ctx context.Context) {
 	if u.PTP4LPID != d.pid {
 		d.env.Log.Info("ptp4l running", "pid", u.PTP4LPID, "lock_memory_pid", d.state.PID)
 		d.pid = u.PTP4LPID
+		d.haveKnown = false
 	}
 
 	// GET every evaluation, not only after a ptp4l restart: ptp4l's own
 	// ExecStartPost may reset the settings seconds after the start.
 	cur, err := d.env.Get(ctx)
-	if err != nil {
-		d.warn("get", "reading GRANDMASTER_SETTINGS_NP failed", err)
-	} else {
+	haveCur := err == nil
+	if haveCur {
 		delete(d.warned, "get")
+		d.known, d.haveKnown = cur, true
+	} else {
+		d.warn("get", "reading GRANDMASTER_SETTINGS_NP failed", err)
+		cur, haveCur = d.known, d.haveKnown
 	}
 	if d.leapAt.IsZero() || now.Sub(d.leapAt) >= d.opt.LeapInterval {
 		l, lerr := d.env.Leap(ctx)
@@ -268,9 +283,14 @@ func (d *Daemon) Tick(ctx context.Context) {
 	dec := Decide(d.cfg, Input{
 		Now: now, PTP4LPID: u.PTP4LPID, Ts2phcActive: u.Ts2phcActive,
 		Sample: sample, HaveSample: have,
-		Current: cur, HaveCurrent: err == nil,
+		Current: cur, HaveCurrent: haveCur,
 		State: d.state, Leap: d.leap,
 	})
+	if err != nil && dec.Class <= cur.ClockClass {
+		// Settings known only from before may lower the clockClass (a
+		// higher number), never raise or repeat it.
+		dec.Set = false
+	}
 	if dec.Locked {
 		d.state = dec.NewState
 		d.saveState(now)
@@ -278,12 +298,14 @@ func (d *Daemon) Tick(ctx context.Context) {
 	if !d.graceOver && (have || now.Sub(d.start) >= d.opt.StartupGrace) {
 		d.graceOver = true
 	}
-	d.logDecision(now, dec, cur, err == nil)
+	d.logDecision(now, dec, cur, haveCur)
 	if !dec.Set || !d.graceOver || d.DryRun() || now.Before(d.nextSet) {
 		return
 	}
 	got, err := d.env.Set(ctx, dec.Want)
-	if err != nil {
+	if err == nil {
+		d.known, d.haveKnown = got, true
+	} else {
 		d.nextSet = now.Add(d.opt.SetRetry)
 		d.env.Log.Warn("SET GRANDMASTER_SETTINGS_NP failed", "from", cur.ClockClass, "to", dec.Class, "err", err)
 		return

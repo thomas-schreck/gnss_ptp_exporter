@@ -148,8 +148,9 @@ needs no writable directory and works with ptp4l running under
 `clock` is the PHC as ts2phc logs it (`/dev/ptp0`, `eth1`, …). The parsed
 line looks like `/dev/ptp0 offset -1 s2 freq +139`. With
 `--ts2phc.source=journald` the age comes from the journal timestamp; with
-`--ts2phc.source=file` from ts2phc's `[monotonic]` line prefix, or the
-file's modification time if lines have none.
+`--ts2phc.source=file` from ts2phc's `[monotonic]` line prefix or the
+file's modification time, whichever is older (the prefix may be from an
+earlier boot). A line from the future does not count as fresh.
 
 ### u-blox (`--collector.ublox`)
 

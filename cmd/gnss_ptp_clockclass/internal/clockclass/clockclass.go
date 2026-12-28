@@ -196,7 +196,9 @@ func Decide(cfg Config, in Input) Decision {
 	if in.HaveCurrent && in.Current.ClockClass == ClassLocked {
 		d.LimitNs = cfg.HoldOffsetNs
 	}
-	d.Locked = in.Ts2phcActive && d.Servo == 2 && d.AgeS < int64(cfg.MaxAge/time.Second) && d.OffsetNs <= d.LimitNs
+	// A line from the future (the clock was set back) has no known age; one
+	// second is left for rounding.
+	d.Locked = in.Ts2phcActive && d.Servo == 2 && d.AgeS >= -1 && d.AgeS < int64(cfg.MaxAge/time.Second) && d.OffsetNs <= d.LimitNs
 	pid := strconv.Itoa(in.PTP4LPID)
 	switch {
 	case d.Locked:

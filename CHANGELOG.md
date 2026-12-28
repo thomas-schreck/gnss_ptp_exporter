@@ -6,6 +6,22 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- gnss_ptp_clockclass: clockClass 6 no longer stays announced when the
+  systemd unit state or ptp4l's settings cannot be read. The last unit state
+  counts for `--max-age`; with a failing GET the class is still lowered,
+  never raised.
+- A ts2phc line from the future (the clock was set back) no longer counts as
+  fresh, in gnss_ptp_clockclass and in `ts2phc_up`.
+- `--ts2phc.source=file`: a log from before the last boot no longer counts
+  as fresh.
+
+### Security
+
+- The local socket name used to talk to ptp4l has a random part. Before, any
+  local user could take the name first and block the connection.
+
 ## [0.2.0] - 2026-11-23
 
 ### Added

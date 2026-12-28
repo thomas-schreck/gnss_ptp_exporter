@@ -9,13 +9,13 @@ package ptp4l
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"time"
 
 	"github.com/facebook/time/ptp/protocol"
@@ -102,8 +102,6 @@ type Client struct {
 	seq    uint16
 }
 
-var clientSeq atomic.Uint64
-
 // Dial connects to the ptp4l socket at path for GET requests.
 func Dial(path string, domain uint8, deadline time.Time) (*Client, error) {
 	conn, err := DialSocket(path, deadline)
@@ -116,10 +114,12 @@ func Dial(path string, domain uint8, deadline time.Time) (*Client, error) {
 // DialSocket connects a datagram socket to ptp4l's management socket at
 // path and sets deadline on it. It binds an abstract Unix socket named
 // after the program, so that ptp4l can answer even when it runs with
-// PrivateTmp or the caller has no writable directory. It sends nothing.
+// PrivateTmp or the caller has no writable directory. The name ends in a
+// random part: any local user could take a predictable one first and so
+// keep the program from connecting. It sends nothing.
 func DialSocket(path string, deadline time.Time) (*net.UnixConn, error) {
 	laddr := &net.UnixAddr{Net: "unixgram",
-		Name: fmt.Sprintf("@%s.%d.%d", filepath.Base(os.Args[0]), os.Getpid(), clientSeq.Add(1))}
+		Name: fmt.Sprintf("@%s.%d.%s", filepath.Base(os.Args[0]), os.Getpid(), rand.Text())}
 	conn, err := net.DialUnix("unixgram", laddr, &net.UnixAddr{Net: "unixgram", Name: path})
 	if err != nil {
 		return nil, err
